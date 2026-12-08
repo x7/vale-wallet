@@ -1,0 +1,4 @@
+/target
+/core/build
+*.vale
+*.vale.tmp

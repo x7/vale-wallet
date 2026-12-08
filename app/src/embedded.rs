@@ -1,0 +1,70 @@
+pub fn coin_bytes(name: &str) -> Option<&'static [u8]> {
+    let bytes: &'static [u8] = match name {
+        "arb" => include_bytes!("../assets/coins/arb.png"),
+        "atom" => include_bytes!("../assets/coins/atom.png"),
+        "avax" => include_bytes!("../assets/coins/avax.png"),
+        "bch" => include_bytes!("../assets/coins/bch.png"),
+        "bnb" => include_bytes!("../assets/coins/bnb.png"),
+        "btc" => include_bytes!("../assets/coins/btc.png"),
+        "dai" => include_bytes!("../assets/coins/dai.png"),
+        "dash" => include_bytes!("../assets/coins/dash.png"),
+        "doge" => include_bytes!("../assets/coins/doge.png"),
+        "eth" => include_bytes!("../assets/coins/eth.png"),
+        "link" => include_bytes!("../assets/coins/link.png"),
+        "ltc" => include_bytes!("../assets/coins/ltc.png"),
+        "net-arbitrum" => include_bytes!("../assets/coins/net-arbitrum.png"),
+        "net-avalanche" => include_bytes!("../assets/coins/net-avalanche.png"),
+        "net-base" => include_bytes!("../assets/coins/net-base.png"),
+        "net-bsc" => include_bytes!("../assets/coins/net-bsc.png"),
+        "net-optimism" => include_bytes!("../assets/coins/net-optimism.png"),
+        "net-polygon" => include_bytes!("../assets/coins/net-polygon.png"),
+        "op" => include_bytes!("../assets/coins/op.png"),
+        "osmo" => include_bytes!("../assets/coins/osmo.png"),
+        "pepe" => include_bytes!("../assets/coins/pepe.png"),
+        "pol" => include_bytes!("../assets/coins/pol.png"),
+        "shib" => include_bytes!("../assets/coins/shib.png"),
+        "sol" => include_bytes!("../assets/coins/sol.png"),
+        "trx" => include_bytes!("../assets/coins/trx.png"),
+        "uni" => include_bytes!("../assets/coins/uni.png"),
+        "usdc" => include_bytes!("../assets/coins/usdc.png"),
+        "usdt" => include_bytes!("../assets/coins/usdt.png"),
+        "wbtc" => include_bytes!("../assets/coins/wbtc.png"),
+        _ => return None,
+    };
+
+    Some(bytes)
+}
+
+pub fn svg_source(name: &str) -> Option<&'static str> {
+    let text: &'static str = match name {
+        "alert" => include_str!("../assets/icons/alert.svg"),
+        "arrow-down-left" => include_str!("../assets/icons/arrow-down-left.svg"),
+        "arrow-left" => include_str!("../assets/icons/arrow-left.svg"),
+        "arrow-up-right" => include_str!("../assets/icons/arrow-up-right.svg"),
+        "check" => include_str!("../assets/icons/check.svg"),
+        "chevron-down" => include_str!("../assets/icons/chevron-down.svg"),
+        "chevron-right" => include_str!("../assets/icons/chevron-right.svg"),
+        "clock" => include_str!("../assets/icons/clock.svg"),
+        "copy" => include_str!("../assets/icons/copy.svg"),
+        "ellipsis" => include_str!("../assets/icons/ellipsis.svg"),
+        "external-link" => include_str!("../assets/icons/external-link.svg"),
+        "eye" => include_str!("../assets/icons/eye.svg"),
+        "eye-off" => include_str!("../assets/icons/eye-off.svg"),
+        "file-text" => include_str!("../assets/icons/file-text.svg"),
+        "key-round" => include_str!("../assets/icons/key-round.svg"),
+        "lock" => include_str!("../assets/icons/lock.svg"),
+        "log-out" => include_str!("../assets/icons/log-out.svg"),
+        "pencil" => include_str!("../assets/icons/pencil.svg"),
+        "plus" => include_str!("../assets/icons/plus.svg"),
+        "refresh-cw" => include_str!("../assets/icons/refresh-cw.svg"),
+        "search" => include_str!("../assets/icons/search.svg"),
+        "settings" => include_str!("../assets/icons/settings.svg"),
+        "shield-check" => include_str!("../assets/icons/shield-check.svg"),
+        "trash" => include_str!("../assets/icons/trash.svg"),
+        "wallet" => include_str!("../assets/icons/wallet.svg"),
+        "x" => include_str!("../assets/icons/x.svg"),
+        _ => return None,
+    };
+
+    Some(text)
+}

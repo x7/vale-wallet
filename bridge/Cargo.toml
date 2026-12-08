@@ -1,0 +1,13 @@
+[package]
+name = "vale-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+links = "vale_core"
+
+[dependencies]
+cxx = "1"
+
+[build-dependencies]
+cc = "1"
+cxx-build = "1"
