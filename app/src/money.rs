@@ -1,5 +1,22 @@
+fn is_grouped(whole: &str) -> bool {
+    let mut groups = whole.split(',');
+    let first = groups.next().unwrap_or_default();
+
+    (1..=3).contains(&first.len()) && !first.starts_with('0') && groups.all(|g| g.len() == 3)
+}
+
+pub fn strip_commas(text: &str) -> Option<String> {
+    let text = text.trim();
+    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+    if frac.contains(',') || (whole.contains(',') && !is_grouped(whole)) {
+        return None;
+    }
+
+    Some(text.replace(',', ""))
+}
+
 pub fn parse_units(text: &str, decimals: u8) -> Option<u128> {
-    let text = text.trim().replace(',', "");
+    let text = strip_commas(text)?;
     if text.is_empty() || text == "." {
         return None;
     }
@@ -158,6 +175,17 @@ mod tests {
         assert_eq!(parse_units("1,000", 2), Some(100_000));
         assert_eq!(parse_units("abc", 2), None);
         assert_eq!(parse_units("0", 18), Some(0));
+    }
+
+    #[test]
+    fn rejects_decimal_commas() {
+        for text in ["0,5", "0,05", "0,005", "1,5", "12,34", ",5", "1,,000", "1000,000", "1.234,56", "1.5,0"] {
+            assert_eq!(parse_units(text, 8), None, "{text}");
+        }
+
+        assert_eq!(parse_units("1,234.56", 2), Some(123_456));
+        assert_eq!(parse_units("12,345,678", 0), Some(12_345_678));
+        assert_eq!(strip_commas(" 1,234.5 "), Some("1234.5".to_string()));
     }
 
     #[test]

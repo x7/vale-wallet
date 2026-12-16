@@ -74,12 +74,11 @@ impl SendFlow {
     }
 
     fn typed_units(&self, price: f64) -> Option<u128> {
-        let text = self.amount.trim().replace(',', "");
         if !self.fiat {
-            return money::parse_units(&text, self.asset.decimals);
+            return money::parse_units(&self.amount, self.asset.decimals);
         }
 
-        let usd: f64 = text.parse().ok()?;
+        let usd: f64 = money::strip_commas(&self.amount)?.parse().ok()?;
         if price <= 0.0 {
             return None;
         }
@@ -308,6 +307,9 @@ fn form(app: &mut App, ui: &mut Ui, flow: &mut SendFlow) {
     let units = flow.units(price);
     ui.add_space(6.0);
     kit::label(ui, amount_hint(app, flow, units), 12.5, Weight::Regular, MUTED);
+    if money::strip_commas(&flow.amount).is_none() {
+        error_line(ui, "Use a dot for decimals, like 0.5");
+    }
 
     let ready = address_ok(flow.asset, &flow.to) && (flow.send_all || units.is_some());
     if ready {
