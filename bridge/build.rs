@@ -42,6 +42,7 @@ fn main() {
         .include(core.join("include"))
         .include(secp.join("include"))
         .include(&mono)
+        .define("SECP256K1_STATIC", None)
         .std("c++20")
         .compile("vale_core");
 

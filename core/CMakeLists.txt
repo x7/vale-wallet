@@ -10,7 +10,7 @@ add_library(secp256k1_vendored STATIC
     third_party/secp256k1/src/precomputed_ecmult.c
     third_party/secp256k1/src/precomputed_ecmult_gen.c)
 target_include_directories(secp256k1_vendored PUBLIC third_party/secp256k1/include)
-target_compile_definitions(secp256k1_vendored PRIVATE ENABLE_MODULE_RECOVERY=1 ECMULT_WINDOW_SIZE=15 COMB_BLOCKS=43 COMB_TEETH=6)
+target_compile_definitions(secp256k1_vendored INTERFACE SECP256K1_STATIC PRIVATE ENABLE_MODULE_RECOVERY=1 ECMULT_WINDOW_SIZE=15 COMB_BLOCKS=43 COMB_TEETH=6)
 
 add_library(monocypher_vendored STATIC
     src/curve.c

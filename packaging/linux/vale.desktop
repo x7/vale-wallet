@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Vale
+Comment=Crypto wallet
+Exec=vale
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=vale

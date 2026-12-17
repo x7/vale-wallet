@@ -63,9 +63,17 @@ ECDSA uses [libsecp256k1](https://github.com/bitcoin-core/secp256k1) and grinds 
 
 Nothing that leaves the machine contains key material. The app sends only addresses and signed transactions.
 
+## Install
+
+Download the [latest build](https://github.com/x7/vale-wallet/releases/latest).
+
+- **Windows:** unpack `vale-windows.zip` and run `vale.exe`.
+- **macOS:** unpack `vale-macos.zip` and move `Vale.app` to Applications. It runs on Apple silicon and Intel. The app isn't notarized, so macOS will ask you to allow it in Privacy & Security the first time.
+- **Linux (x86-64):** unpack `vale-linux.tar.gz` and run `vale`, or `install.sh` to add it to your app menu.
+
 ## Building
 
-You need Rust 1.85 or newer and a C++20 compiler (GCC 11+ or Clang 14+). The core is compiled by `cc` during the Rust build, so CMake isn't required for the app.
+You need Rust 1.85 or newer and a C++20 compiler (GCC 11+, Clang 14+ or Visual Studio 2022). The core is compiled by `cc` during the Rust build, so CMake isn't required for the app.
 
 ```sh
 cargo run --release -p vale
@@ -73,7 +81,7 @@ cargo run --release -p vale
 
 On Linux, egui also needs the usual X11/Wayland development packages (`libxkbcommon`, `libgl`).
 
-The vault lives at `~/.local/share/vale/vault.vale` on Linux. To keep a separate vault for testing, set `VALE_HOME`:
+The vault lives at `~/.local/share/vale/vault.vale` on Linux, `%AppData%\vale\vault.vale` on Windows and `~/Library/Application Support/vale/vault.vale` on macOS. To keep a separate vault for testing, set `VALE_HOME`:
 
 ```sh
 VALE_HOME=/tmp/vale-test cargo run -p vale
