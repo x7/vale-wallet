@@ -325,7 +325,7 @@ fn form(app: &mut App, ui: &mut Ui, flow: &mut SendFlow) {
     }
 
     ui.add_space(22.0);
-    let can_review = ready && issue.is_none() && flow.option().is_some() && units.is_some_and(|u| u > 0);
+    let can_review = ready && issue.is_none() && flow.quoted == flow.key() && flow.option().is_some() && units.is_some_and(|u| u > 0);
     if kit::Btn::new("Review", kit::Kind::Primary).width(ui.available_width()).enabled(can_review).show(ui, &mut app.icons).clicked() {
         flow.step = Step::Review;
     }
