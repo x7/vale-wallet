@@ -137,6 +137,10 @@ pub fn price(value: f64) -> String {
 
     let digits = (-value.log10()).ceil() as usize + 3;
     let text = format!("{value:.digits$}");
+    if text.starts_with('1') {
+        return fiat(value);
+    }
+
     let trimmed = text.trim_end_matches('0');
 
     format!("${trimmed}")
@@ -199,6 +203,7 @@ mod tests {
         assert_eq!(fiat(1234567.891), "$1,234,567.89");
         assert_eq!(fiat(-3.2), "-$3.20");
         assert_eq!(price(0.00001234), "$0.00001234");
+        assert_eq!(price(0.99996), "$1.00");
         assert_eq!(percent(-1.234), "-1.23%");
         assert_eq!(short_address("bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"), "bc1qcr…306fyu");
     }
