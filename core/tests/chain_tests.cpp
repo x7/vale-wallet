@@ -189,6 +189,12 @@ TEST(dogecoin_legacy_sign) {
     EXPECT_EQ(parse_tx(from_hex(plan.raw)).txid, plan.txid);
 }
 
+TEST(parse_tx_rejects_huge_lengths) {
+    std::string input = std::string(64, 'b') + "00000000" + "ff" + "cfffffffffffffff" + "00000000";
+    EXPECT_THROWS(parse_tx(from_hex("01000000feffffffff" + input)));
+    EXPECT_THROWS(parse_tx(from_hex("0100000001" + std::string(64, 'a') + "00000000ffceffffffffffffff" + std::string(80, '0'))));
+}
+
 TEST(utxo_selection) {
     UtxoRequest req;
     req.utxos = {Utxo{std::string(64, '1'), 0, 30000, 0, 0}, Utxo{std::string(64, '2'), 0, 80000, 0, 1}, Utxo{std::string(64, '3'), 0, 5000, 1, 0}};

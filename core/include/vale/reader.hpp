@@ -8,7 +8,7 @@ struct Reader {
     explicit Reader(const Bytes& data) : data(data) {}
 
     void need(size_t len) const {
-        if(pos + len > data.size()) {
+        if(len > data.size() - pos) {
             throw Error("Unexpected end of data");
         }
     }
