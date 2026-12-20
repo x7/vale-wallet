@@ -186,15 +186,16 @@ async fn build(req: &SendRequest, base: &str, amount: u128, limit: u128) -> Resu
             "visible": true,
         });
         let reply = post(&format!("{base}/wallet/triggersmartcontract"), &body).await?;
+        let token = vale_core::tron_hex_address(req.asset.contract.unwrap_or_default()).map_err(core_err)?;
 
-        return Ok((reply["transaction"].clone(), parameter));
+        return Ok((reply["transaction"].clone(), format!("trc20:{token}:{parameter}:{}", limit as u64)));
     }
 
     let body = json!({"owner_address": req.from, "to_address": req.to, "amount": amount as u64, "visible": true});
     let reply = post(&format!("{base}/wallet/createtransaction"), &body).await?;
-    let expect = vale_core::tron_hex_address(&req.to).map_err(core_err)?;
+    let to = vale_core::tron_hex_address(&req.to).map_err(core_err)?;
 
-    Ok((reply, expect))
+    Ok((reply, format!("trx:{to}:{}", amount as u64)))
 }
 
 pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {

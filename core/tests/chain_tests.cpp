@@ -240,18 +240,128 @@ TEST(solana_transfer_sign) {
     EXPECT_THROWS(sol_sign_transfer(abandon("solana"), transfer));
 }
 
+namespace {
+
+void pb_varint(Bytes& out, uint64_t value) {
+    while(value >= 0x80) {
+        out.push_back(static_cast<uint8_t>((value & 0x7f) | 0x80));
+        value >>= 7;
+    }
+
+    out.push_back(static_cast<uint8_t>(value));
+}
+
+void pb_bytes(Bytes& out, int field, const Bytes& data) {
+    pb_varint(out, field << 3 | 2);
+    pb_varint(out, data.size());
+    append(out, data);
+}
+
+void pb_number(Bytes& out, int field, uint64_t value) {
+    pb_varint(out, field << 3);
+    pb_varint(out, value);
+}
+
+Bytes tron_contract(int type, const std::string& type_name, const Bytes& value) {
+    std::string url = "type.googleapis.com/protocol." + type_name;
+    Bytes any;
+    pb_bytes(any, 1, Bytes(url.begin(), url.end()));
+    pb_bytes(any, 2, value);
+
+    Bytes contract;
+    pb_number(contract, 1, type);
+    pb_bytes(contract, 2, any);
+
+    return contract;
+}
+
+Bytes tron_trx(const std::string& owner, const std::string& to, uint64_t amount) {
+    Bytes value;
+    pb_bytes(value, 1, from_hex(owner));
+    pb_bytes(value, 2, from_hex(to));
+    pb_number(value, 3, amount);
+
+    return tron_contract(1, "TransferContract", value);
+}
+
+Bytes tron_trc20(const std::string& owner, const std::string& token, const std::string& data, uint64_t call_value = 0) {
+    Bytes value;
+    pb_bytes(value, 1, from_hex(owner));
+    pb_bytes(value, 2, from_hex(token));
+    if(call_value) {
+        pb_number(value, 3, call_value);
+    }
+
+    pb_bytes(value, 4, from_hex(data));
+
+    return tron_contract(31, "TriggerSmartContract", value);
+}
+
+Bytes tron_raw(const std::vector<Bytes>& contracts, const Bytes& memo = {}, uint64_t fee_limit = 0) {
+    Bytes raw;
+    pb_bytes(raw, 1, from_hex("abcd"));
+    pb_bytes(raw, 4, from_hex("0011223344556677"));
+    pb_number(raw, 8, 1766217600000);
+    if(!memo.empty()) {
+        pb_bytes(raw, 10, memo);
+    }
+
+    for(const auto& contract : contracts) {
+        pb_bytes(raw, 11, contract);
+    }
+
+    pb_number(raw, 14, 1766217540000);
+    if(fee_limit) {
+        pb_number(raw, 18, fee_limit);
+    }
+
+    return raw;
+}
+
+bool tron_signs(const Bytes& raw, const std::string& expect) {
+    try {
+        tron_sign(abandon("tron"), to_hex(sha256(raw)), to_hex(raw), expect);
+        return true;
+    } catch(const Error&) {
+        return false;
+    }
+}
+
+}
+
 TEST(tron_sign_checks) {
     Signer tron = abandon("tron");
     std::string owner = tron_hex_address("TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH");
     std::string to = tron_hex_address("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t");
-    std::string raw = "0a02" + std::string("abcd") + "22" + owner + to;
-    std::string txid = to_hex(sha256(from_hex(raw)));
+    std::string other = tron_hex_address("TUJ2YbSDGtCqzRz7quPQidRCMC98jDAPXc");
+    std::string expect = "trx:" + to + ":1500000";
+    Bytes raw = tron_raw({tron_trx(owner, to, 1500000)});
+    std::string txid = to_hex(sha256(raw));
 
-    std::string sig = tron_sign(tron, txid, raw, to);
+    std::string sig = tron_sign(tron, txid, to_hex(raw), expect);
     EXPECT_EQ(sig.size(), size_t(130));
     EXPECT_TRUE(sig.substr(128) == "1b" || sig.substr(128) == "1c");
-    EXPECT_THROWS(tron_sign(tron, std::string(64, '0'), raw, to));
-    EXPECT_THROWS(tron_sign(tron, txid, raw, tron_hex_address("TUJ2YbSDGtCqzRz7quPQidRCMC98jDAPXc")));
+    EXPECT_THROWS(tron_sign(tron, std::string(64, '0'), to_hex(raw), expect));
+    EXPECT_THROWS(tron_sign(tron, txid, to_hex(raw), "trx:" + other + ":1500000"));
+    EXPECT_THROWS(tron_sign(tron, txid, to_hex(raw), to));
+
+    EXPECT_TRUE(!tron_signs(tron_raw({tron_trx(owner, to, 900000000)}), expect));
+    EXPECT_TRUE(!tron_signs(tron_raw({tron_trx(owner, other, 1500000)}, from_hex(to)), expect));
+    EXPECT_TRUE(!tron_signs(tron_raw({tron_trx(other, to, 1500000)}, from_hex(owner)), expect));
+    EXPECT_TRUE(!tron_signs(tron_raw({tron_trx(owner, to, 1500000), tron_trx(owner, other, 1500000)}), expect));
+    EXPECT_TRUE(!tron_signs(tron_raw({tron_trx(owner, to, 1500000)}, from_hex("6869")), expect));
+    EXPECT_TRUE(!tron_signs(tron_raw({}), expect));
+
+    std::string token = tron_hex_address("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t");
+    std::string parameter = tron_trc20_parameter("TUJ2YbSDGtCqzRz7quPQidRCMC98jDAPXc", "1000000");
+    std::string data = "a9059cbb" + parameter;
+    std::string token_expect = "trc20:" + token + ":" + parameter + ":30000000";
+    EXPECT_TRUE(tron_signs(tron_raw({tron_trc20(owner, token, data)}, {}, 30000000), token_expect));
+    EXPECT_TRUE(!tron_signs(tron_raw({tron_trc20(owner, other, data)}, {}, 30000000), token_expect));
+    EXPECT_TRUE(!tron_signs(tron_raw({tron_trc20(owner, token, data, 5000000)}, {}, 30000000), token_expect));
+    EXPECT_TRUE(!tron_signs(tron_raw({tron_trc20(owner, token, data)}, {}, 1000000000), token_expect));
+    EXPECT_TRUE(!tron_signs(tron_raw({tron_trc20(owner, token, "a9059cbb" + tron_trc20_parameter("TUJ2YbSDGtCqzRz7quPQidRCMC98jDAPXc", "9000000"))}, {}, 30000000), token_expect));
+    EXPECT_TRUE(!tron_signs(tron_raw({tron_trx(owner, other, 1000000)}, from_hex(data)), token_expect));
 
     EXPECT_EQ(tron_trc20_parameter("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "1000000"),
               "000000000000000000000000" + to.substr(2) + "00000000000000000000000000000000000000000000000000000000000f4240");
