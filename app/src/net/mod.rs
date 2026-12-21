@@ -44,7 +44,7 @@ pub struct ChainState {
 #[derive(Clone, Debug)]
 pub enum FeeParam {
     Utxo { rate: f64 },
-    Evm { gas_limit: u64, max_fee: u128, priority: u128, gas_price: u128 },
+    Evm { gas_limit: u64, max_fee: u128, priority: u128, gas_price: u128, l1_fee: u128 },
     Flat { fee: u128, limit: u128 },
 }
 

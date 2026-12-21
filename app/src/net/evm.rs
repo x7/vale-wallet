@@ -6,9 +6,34 @@ use super::{Activity, ChainState, FeeOption, FeeParam, SendRequest, check_amount
 use crate::registry::{self, Asset, Network};
 
 const BALANCE_OF: &str = "0x70a08231";
+const GAS_ORACLE: &str = "0x420000000000000000000000000000000000000F";
+const L1_FEE_UPPER_BOUND: &str = "0xf1c7a58b";
 
 fn uses_1559(network: &Network) -> bool {
     network.id != "bsc"
+}
+
+fn pays_l1_fee(network: &Network) -> bool {
+    matches!(network.id, "optimism" | "base")
+}
+
+fn unsigned_size(token: bool) -> u128 {
+    match token {
+        true => 200,
+        false => 130,
+    }
+}
+
+async fn l1_fee_bound(req: &SendRequest) -> Result<u128> {
+    let network = req.asset.net();
+    if !pays_l1_fee(network) {
+        return Ok(0);
+    }
+
+    let data = format!("{L1_FEE_UPPER_BOUND}{:064x}", unsigned_size(req.asset.is_token()));
+    let reply = rpc(network.endpoints[0], "eth_call", json!([{"to": GAS_ORACLE, "data": data}, "latest"])).await?;
+
+    Ok(hex_u128(&reply))
 }
 
 fn padded(address: &str) -> String {
@@ -153,6 +178,7 @@ pub async fn quote(req: &SendRequest) -> Result<Vec<FeeOption>> {
     let network = req.asset.net();
     let url = network.endpoints[0];
     let gas = gas_limit(req).await;
+    let l1 = l1_fee_bound(req).await?;
     let labels = ["Slow", "Normal", "Fast"];
 
     let mut options = Vec::new();
@@ -160,8 +186,8 @@ pub async fn quote(req: &SendRequest) -> Result<Vec<FeeOption>> {
         let price = hex_u128(&rpc(url, "eth_gasPrice", json!([])).await?);
         for (label, mult) in labels.into_iter().zip([100u128, 110, 125]) {
             let gas_price = price * mult / 100;
-            let fee = gas as u128 * gas_price;
-            options.push(FeeOption { label, fee, max: check_amount(req, fee)?, param: FeeParam::Evm { gas_limit: gas, max_fee: 0, priority: 0, gas_price } });
+            let fee = gas as u128 * gas_price + l1;
+            options.push(FeeOption { label, fee, max: check_amount(req, fee)?, param: FeeParam::Evm { gas_limit: gas, max_fee: 0, priority: 0, gas_price, l1_fee: l1 } });
         }
 
         return Ok(options);
@@ -173,23 +199,23 @@ pub async fn quote(req: &SendRequest) -> Result<Vec<FeeOption>> {
     for (label, mult) in labels.into_iter().zip([100u128, 125, 160]) {
         let priority = (tip * mult / 100).max(1);
         let max_fee = base * 2 + priority;
-        let fee = gas as u128 * (base + priority);
-        let worst = gas as u128 * max_fee;
-        options.push(FeeOption { label, fee, max: check_amount(req, worst)?, param: FeeParam::Evm { gas_limit: gas, max_fee, priority, gas_price: 0 } });
+        let fee = gas as u128 * (base + priority) + l1;
+        let worst = gas as u128 * max_fee + l1;
+        options.push(FeeOption { label, fee, max: check_amount(req, worst)?, param: FeeParam::Evm { gas_limit: gas, max_fee, priority, gas_price: 0, l1_fee: l1 } });
     }
 
     Ok(options)
 }
 
 pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
-    let (gas_limit, max_fee, priority, gas_price) = match fee {
-        FeeParam::Evm { gas_limit, max_fee, priority, gas_price } => (*gas_limit, *max_fee, *priority, *gas_price),
+    let (gas_limit, max_fee, priority, gas_price, l1_fee) = match fee {
+        FeeParam::Evm { gas_limit, max_fee, priority, gas_price, l1_fee } => (*gas_limit, *max_fee, *priority, *gas_price, *l1_fee),
         _ => return Err(anyhow!("Wrong fee type")),
     };
 
     let network = req.asset.net();
     let url = network.endpoints[0];
-    let worst = gas_limit as u128 * max_fee.max(gas_price);
+    let worst = gas_limit as u128 * max_fee.max(gas_price) + l1_fee;
     let amount = match req.send_all {
         true => check_amount(req, worst)?,
         false => req.amount,
