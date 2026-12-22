@@ -41,6 +41,20 @@ size_t estimate_vsize(const Chain& chain, size_t inputs, const std::vector<const
     return size;
 }
 
+bool is_witness_program(const Bytes& script) {
+    bool op_ok = script.size() >= 4 && (script[0] == 0x00 || (script[0] >= 0x51 && script[0] <= 0x60));
+    return op_ok && script[1] + 2u == script.size() && script[1] >= 2 && script[1] <= 40;
+}
+
+uint64_t dust_for(const Chain& chain, const Bytes& script) {
+    if(!chain.segwit) {
+        return chain.dust;
+    }
+
+    uint64_t size = 8 + 1 + script.size() + (is_witness_program(script) ? 67 : 148);
+    return (chain.dust * size + 97) / 98;
+}
+
 uint64_t fee_for(size_t vsize, double rate) {
     return static_cast<uint64_t>(std::ceil(static_cast<double>(vsize) * rate));
 }
@@ -59,7 +73,7 @@ bool try_finish(const Chain& chain, const UtxoRequest& req, UtxoPlan& plan, cons
     size_t n = plan.used.size();
     size_t with_change = estimate_vsize(chain, n, {&to, &change});
     uint64_t fee = fee_for(with_change, req.fee_rate);
-    if(total >= req.amount + fee && total - req.amount - fee >= chain.dust) {
+    if(total >= req.amount + fee && total - req.amount - fee >= dust_for(chain, change)) {
         plan.fee = fee;
         plan.change = total - req.amount - fee;
         plan.vsize = with_change;
@@ -88,7 +102,7 @@ UtxoPlan select_all(const Chain& chain, const UtxoRequest& req, const Bytes& to)
     plan.fee = fee_for(plan.vsize, req.fee_rate);
 
     uint64_t total = total_of(plan.used);
-    if(total < plan.fee + chain.dust) {
+    if(total < plan.fee + dust_for(chain, to)) {
         throw Error("Balance is too small to cover the network fee");
     }
 
@@ -98,7 +112,7 @@ UtxoPlan select_all(const Chain& chain, const UtxoRequest& req, const Bytes& to)
 }
 
 UtxoPlan select_some(const Chain& chain, const UtxoRequest& req, const Bytes& to, const Bytes& change) {
-    if(req.amount < chain.dust) {
+    if(req.amount < dust_for(chain, to)) {
         throw Error("Amount is below the network minimum");
     }
 

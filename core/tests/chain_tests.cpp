@@ -218,6 +218,42 @@ TEST(utxo_selection) {
     EXPECT_THROWS(plan_utxo(btc, req, false));
 }
 
+TEST(utxo_dust_depends_on_address_type) {
+    UtxoRequest req;
+    req.utxos = {Utxo{std::string(64, '4'), 0, 100000, 0, 0}};
+    req.fee_rate = 1.0;
+    Signer btc = abandon("bitcoin");
+
+    req.to = "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH";
+    req.amount = 545;
+    EXPECT_THROWS(plan_utxo(btc, req, false));
+    req.amount = 546;
+    EXPECT_EQ(plan_utxo(btc, req, false).sent, uint64_t(546));
+
+    req.to = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
+    req.amount = 539;
+    EXPECT_THROWS(plan_utxo(btc, req, false));
+    req.amount = 540;
+    EXPECT_EQ(plan_utxo(btc, req, false).sent, uint64_t(540));
+
+    req.to = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0";
+    req.amount = 329;
+    EXPECT_THROWS(plan_utxo(btc, req, false));
+    req.amount = 330;
+    EXPECT_EQ(plan_utxo(btc, req, false).sent, uint64_t(330));
+
+    req.to = "bc1qnpzzqjzet8gd5gl8l6gzhuc4s9xv0djt0rlu7a";
+    req.amount = 294;
+    EXPECT_EQ(plan_utxo(btc, req, false).sent, uint64_t(294));
+
+    req.to = "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH";
+    req.utxos = {Utxo{std::string(64, '5'), 0, 600, 0, 0}};
+    req.send_all = true;
+    EXPECT_THROWS(plan_utxo(btc, req, false));
+    req.utxos = {Utxo{std::string(64, '5'), 0, 700, 0, 0}};
+    EXPECT_EQ(plan_utxo(btc, req, false).sent, uint64_t(587));
+}
+
 TEST(solana_transfer_sign) {
     SolTransfer transfer;
     transfer.blockhash = "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N";
