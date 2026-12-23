@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use vale_core::{SeedSpec, SolTransfer};
 use serde_json::{Value, json};
 
@@ -23,6 +23,21 @@ fn token_amounts(value: &Value) -> HashMap<String, u128> {
     out
 }
 
+fn read_balances(network: &Network, replies: Vec<Result<Value>>) -> Result<Vec<(&'static str, u128)>> {
+    let mut replies = replies.into_iter();
+    let mut next = || replies.next().unwrap_or_else(|| Err(anyhow!("Missing reply")));
+    let native = next()?;
+    let tokens = token_amounts(&next().context("Couldn't read the token balances")?);
+
+    let mut balances = vec![(network.native, str_u128(&native["value"]))];
+    for asset in registry::assets_on(network.id).filter(|a| a.is_token()) {
+        let mint = asset.contract.unwrap_or_default();
+        balances.push((asset.id, tokens.get(mint).copied().unwrap_or(0)));
+    }
+
+    Ok(balances)
+}
+
 pub async fn sync(seed: SeedSpec, network: &'static Network) -> Result<ChainState> {
     let address = primary_address(&seed, network)?;
     let calls = [
@@ -30,21 +45,11 @@ pub async fn sync(seed: SeedSpec, network: &'static Network) -> Result<ChainStat
         ("getTokenAccountsByOwner", json!([address, {"programId": TOKEN_PROGRAM}, {"encoding": "jsonParsed"}])),
     ];
 
-    let (replies, url) = first_ok(network.endpoints, |url| {
+    let (balances, url) = first_ok(network.endpoints, |url| {
         let calls = calls.clone();
-        async move { Ok((rpc_batch(&url, &calls).await?, url)) }
+        async move { Ok((read_balances(network, rpc_batch(&url, &calls).await?)?, url)) }
     })
     .await?;
-
-    let mut replies = replies.into_iter();
-    let native = replies.next().unwrap_or_else(|| Ok(Value::Null))?;
-    let tokens = token_amounts(&replies.next().unwrap_or_else(|| Ok(Value::Null)).unwrap_or(Value::Null));
-
-    let mut balances = vec![(network.native, str_u128(&native["value"]))];
-    for asset in registry::assets_on(network.id).filter(|a| a.is_token()) {
-        let mint = asset.contract.unwrap_or_default();
-        balances.push((asset.id, tokens.get(mint).copied().unwrap_or(0)));
-    }
 
     let activity = history(&url, &address).await.unwrap_or_default();
 
@@ -194,4 +199,26 @@ pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
     let sig = rpc(url, "sendTransaction", json!([signed.raw, {"encoding": "base64", "preflightCommitment": "confirmed"}])).await?;
 
     Ok(sig.as_str().map(str::to_string).unwrap_or(signed.hash))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_token_lookup_is_not_a_zero_balance() {
+        let network = registry::network("solana");
+        let usdc = registry::asset("usdc-solana").contract;
+        let native = || Ok(json!({"value": 5_000}));
+        let accounts = json!({"value": [{"account": {"data": {"parsed": {"info": {"mint": usdc, "tokenAmount": {"amount": "2500000"}}}}}}]});
+
+        let good = read_balances(network, vec![native(), Ok(accounts)]).unwrap();
+        assert_eq!(good, vec![("sol", 5_000), ("usdc-solana", 2_500_000), ("usdt-solana", 0)]);
+
+        let none = read_balances(network, vec![native(), Ok(json!({"value": []}))]).unwrap();
+        assert_eq!(none, vec![("sol", 5_000), ("usdc-solana", 0), ("usdt-solana", 0)]);
+
+        let limited = read_balances(network, vec![native(), Err(anyhow!("Too many requests"))]);
+        assert_eq!(format!("{:#}", limited.unwrap_err()), "Couldn't read the token balances: Too many requests");
+    }
 }

@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use vale_core::{EvmTx, SeedSpec};
 use serde_json::{Value, json};
 
@@ -44,6 +44,18 @@ fn hex(value: u128) -> String {
     format!("0x{value:x}")
 }
 
+fn read_balances(network: &Network, tokens: &[&'static Asset], replies: Vec<Result<Value>>) -> Result<Vec<(&'static str, u128)>> {
+    let mut replies = replies.into_iter();
+    let native = replies.next().ok_or_else(|| anyhow!("Empty reply"))??;
+    let mut balances = vec![(network.native, hex_u128(&native))];
+    for (token, reply) in tokens.iter().zip(replies) {
+        let reply = reply.with_context(|| format!("Couldn't read the {} balance", token.symbol))?;
+        balances.push((token.id, hex_u128(&reply)));
+    }
+
+    Ok(balances)
+}
+
 pub async fn sync(seed: SeedSpec, network: &'static Network) -> Result<ChainState> {
     let address = primary_address(&seed, network)?;
     let tokens: Vec<&'static Asset> = registry::assets_on(network.id).filter(|a| a.is_token()).collect();
@@ -54,13 +66,7 @@ pub async fn sync(seed: SeedSpec, network: &'static Network) -> Result<ChainStat
         calls.push(("eth_call", json!([{"to": token.contract, "data": data}, "latest"])));
     }
 
-    let mut replies = rpc_batch(network.endpoints[0], &calls).await?.into_iter();
-    let native = replies.next().ok_or_else(|| anyhow!("Empty reply"))??;
-    let mut balances = vec![(network.native, hex_u128(&native))];
-    for (token, reply) in tokens.iter().zip(replies) {
-        balances.push((token.id, reply.map(|v| hex_u128(&v)).unwrap_or(0)));
-    }
-
+    let balances = read_balances(network, &tokens, rpc_batch(network.endpoints[0], &calls).await?)?;
     let activity = match network.history {
         Some(base) => history(base, network, &address).await.unwrap_or_default(),
         None => Vec::new(),
@@ -238,4 +244,22 @@ pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
     let hash = rpc(url, "eth_sendRawTransaction", json!([signed.raw])).await?;
 
     Ok(hash.as_str().map(str::to_string).unwrap_or(signed.hash))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_token_lookup_is_not_a_zero_balance() {
+        let network = registry::network("base");
+        let tokens: Vec<&'static Asset> = registry::assets_on("base").filter(|a| a.is_token()).collect();
+        assert_eq!(tokens.len(), 1);
+
+        let good = read_balances(network, &tokens, vec![Ok(json!("0x64")), Ok(json!("0x0f4240"))]).unwrap();
+        assert_eq!(good, vec![("eth-base", 100), ("usdc-base", 1_000_000)]);
+
+        let limited = read_balances(network, &tokens, vec![Ok(json!("0x64")), Err(anyhow!("rate limited"))]);
+        assert_eq!(format!("{:#}", limited.unwrap_err()), "Couldn't read the USDC balance: rate limited");
+    }
 }
