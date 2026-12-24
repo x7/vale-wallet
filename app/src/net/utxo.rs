@@ -5,7 +5,7 @@ use vale_core::{Account, ParsedTx, SeedSpec, UtxoIn};
 use serde_json::{Value, json};
 
 use super::electrum::{Electrum, chunked};
-use super::{Activity, ChainState, FeeOption, FeeParam, SendRequest, UtxoState, core_err, now, primary_address};
+use super::{Activity, ChainState, FeeOption, FeeParam, Receipt, SendRequest, UtxoState, core_err, now, primary_address};
 use crate::registry::Network;
 
 struct Used {
@@ -248,7 +248,7 @@ pub async fn quote(req: &SendRequest) -> Result<Vec<FeeOption>> {
     Ok(options)
 }
 
-pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
+pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<Receipt> {
     let rate = match fee {
         FeeParam::Utxo { rate } => *rate,
         _ => return Err(anyhow!("Wrong fee type")),
@@ -256,7 +256,10 @@ pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
 
     let signed = plan(req, rate, req.send_all, true)?;
     let mut client = Electrum::connect(req.asset.net().endpoints).await?;
-    let reply = client.call("blockchain.transaction.broadcast", json!([signed.raw])).await?;
+    let reply = match client.batch(&[("blockchain.transaction.broadcast", json!([signed.raw]))]).await {
+        Ok(mut replies) => replies.remove(0)?,
+        Err(_) => return Ok(Receipt::Unanswered(signed.txid)),
+    };
 
-    Ok(reply.as_str().map(str::to_string).unwrap_or(signed.txid))
+    Ok(Receipt::Accepted(reply.as_str().map(str::to_string).unwrap_or(signed.txid)))
 }

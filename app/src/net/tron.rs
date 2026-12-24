@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use vale_core::SeedSpec;
 use serde_json::{Value, json};
 
-use super::{Activity, ChainState, FeeOption, FeeParam, SendRequest, check_amount, core_err, get, post, primary_address, str_u128};
+use super::{Activity, ChainState, FeeOption, FeeParam, Receipt, SendRequest, broadcast, check_amount, core_err, get, post, primary_address, str_u128};
 use crate::registry::{self, Network};
 
 const TRANSFER: &str = "transfer(address,uint256)";
@@ -198,7 +198,7 @@ async fn build(req: &SendRequest, base: &str, amount: u128, limit: u128) -> Resu
     Ok((reply, format!("trx:{to}:{}", amount as u64)))
 }
 
-pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
+pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<Receipt> {
     let (fee, limit) = match fee {
         FeeParam::Flat { fee, limit } => (*fee, *limit),
         _ => (0, 100 * SUN),
@@ -218,10 +218,14 @@ pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
 
     let sig = vale_core::tron_sign(&req.seed, &txid, &raw, &expect).map_err(core_err)?;
     tx["signature"] = json!([sig]);
-    let reply = post(&format!("{base}/wallet/broadcasttransaction"), &tx).await?;
+    let reply = match broadcast(&format!("{base}/wallet/broadcasttransaction"), &tx).await? {
+        Some(reply) => reply,
+        None => return Ok(Receipt::Unanswered(txid)),
+    };
+
     if reply["result"].as_bool() != Some(true) {
         bail!("{}", decode_message(&reply));
     }
 
-    Ok(txid)
+    Ok(Receipt::Accepted(txid))
 }

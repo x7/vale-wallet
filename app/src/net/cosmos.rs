@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use vale_core::{CosmosSend, SeedSpec};
 use serde_json::{Value, json};
 
-use super::{Activity, ChainState, FeeOption, FeeParam, SendRequest, check_amount, core_err, get, iso_time, post, primary_address, str_u128};
+use super::{Activity, ChainState, FeeOption, FeeParam, Receipt, SendRequest, broadcast, check_amount, core_err, get, iso_time, primary_address, str_u128};
 use crate::registry::Network;
 
 const GAS: u64 = 150_000;
@@ -88,7 +88,7 @@ pub async fn quote(req: &SendRequest) -> Result<Vec<FeeOption>> {
     Ok(vec![FeeOption { label: "Normal", fee, max, param: FeeParam::Flat { fee, limit: 0 } }])
 }
 
-pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
+pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<Receipt> {
     let network = req.asset.net();
     let fee = match fee {
         FeeParam::Flat { fee, .. } => *fee,
@@ -116,11 +116,15 @@ pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
     };
 
     let signed = vale_core::cosmos_sign(&req.seed, network.id, &send).map_err(core_err)?;
-    let reply = post(&format!("{base}/cosmos/tx/v1beta1/txs"), &json!({"tx_bytes": signed.raw, "mode": "BROADCAST_MODE_SYNC"})).await?;
+    let reply = match broadcast(&format!("{base}/cosmos/tx/v1beta1/txs"), &json!({"tx_bytes": signed.raw, "mode": "BROADCAST_MODE_SYNC"})).await? {
+        Some(reply) => reply,
+        None => return Ok(Receipt::Unanswered(signed.hash)),
+    };
+
     let response = &reply["tx_response"];
     if response["code"].as_u64().unwrap_or(0) != 0 {
         bail!("{}", response["raw_log"].as_str().unwrap_or("Transaction was rejected"));
     }
 
-    Ok(response["txhash"].as_str().map(str::to_string).unwrap_or(signed.hash))
+    Ok(Receipt::Accepted(response["txhash"].as_str().map(str::to_string).unwrap_or(signed.hash)))
 }

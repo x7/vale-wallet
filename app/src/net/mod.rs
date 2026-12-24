@@ -56,6 +56,12 @@ pub struct FeeOption {
     pub param: FeeParam,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum Receipt {
+    Accepted(String),
+    Unanswered(String),
+}
+
 #[derive(Clone, Debug)]
 pub struct SendRequest {
     pub seed: SeedSpec,
@@ -91,11 +97,11 @@ async fn read(resp: reqwest::Response) -> Result<Value> {
     Ok(serde_json::from_str(&text)?)
 }
 
-async fn send_with_retry(req: reqwest::RequestBuilder) -> Result<Value> {
+async fn send_with_retry(req: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
     for attempt in 1..=3u64 {
         let resp = req.try_clone().expect("cloneable request").send().await?;
         if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS || attempt == 3 {
-            return read(resp).await;
+            return Ok(resp);
         }
 
         tokio::time::sleep(Duration::from_millis(1500 * attempt)).await;
@@ -105,11 +111,29 @@ async fn send_with_retry(req: reqwest::RequestBuilder) -> Result<Value> {
 }
 
 pub async fn get(url: &str) -> Result<Value> {
-    send_with_retry(client().get(url)).await
+    read(send_with_retry(client().get(url)).await?).await
 }
 
 pub async fn post(url: &str, body: &Value) -> Result<Value> {
-    send_with_retry(client().post(url).json(body)).await
+    read(send_with_retry(client().post(url).json(body)).await?).await
+}
+
+pub async fn broadcast(url: &str, body: &Value) -> Result<Option<Value>> {
+    let resp = match send_with_retry(client().post(url).json(body)).await {
+        Ok(resp) => resp,
+        Err(err) if err.is_connect() => return Err(err.into()),
+        Err(_) => return Ok(None),
+    };
+
+    let status = resp.status();
+    if status.is_server_error() {
+        return Ok(None);
+    }
+
+    match read(resp).await {
+        Err(_) if status.is_success() => Ok(None),
+        reply => reply.map(Some),
+    }
 }
 
 fn rpc_result(reply: &Value) -> Result<Value> {
@@ -121,9 +145,22 @@ fn rpc_result(reply: &Value) -> Result<Value> {
     Ok(reply.get("result").cloned().unwrap_or(Value::Null))
 }
 
+fn rpc_body(method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+}
+
 pub async fn rpc(url: &str, method: &str, params: Value) -> Result<Value> {
-    let reply = post(url, &json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).await?;
+    let reply = post(url, &rpc_body(method, params)).await?;
     rpc_result(&reply)
+}
+
+pub async fn rpc_broadcast(url: &str, method: &str, params: Value, hash: String) -> Result<Receipt> {
+    let reply = match broadcast(url, &rpc_body(method, params)).await? {
+        Some(reply) => rpc_result(&reply)?,
+        None => return Ok(Receipt::Unanswered(hash)),
+    };
+
+    Ok(Receipt::Accepted(reply.as_str().map(str::to_string).unwrap_or(hash)))
 }
 
 pub async fn rpc_batch(url: &str, calls: &[(&str, Value)]) -> Result<Vec<Result<Value>>> {
@@ -214,7 +251,7 @@ pub async fn quote(req: SendRequest) -> Result<Vec<FeeOption>> {
     }
 }
 
-pub async fn send(req: SendRequest, fee: FeeParam) -> Result<String> {
+pub async fn send(req: SendRequest, fee: FeeParam) -> Result<Receipt> {
     match req.asset.net().family {
         Family::Utxo => utxo::send(&req, &fee).await,
         Family::Evm => evm::send(&req, &fee).await,
@@ -240,4 +277,52 @@ pub fn check_amount(req: &SendRequest, fee: u128) -> Result<u128> {
     }
 
     Ok(max)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+
+    use super::*;
+
+    fn answer(reply: &'static str) -> Result<Receipt> {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let node = std::thread::spawn(move || {
+            let (mut conn, _) = server.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !seen.ends_with(b"}") {
+                let n = conn.read(&mut buf).unwrap();
+                assert!(n > 0, "request ended early");
+                seen.extend_from_slice(&buf[..n]);
+            }
+
+            conn.write_all(reply.as_bytes()).unwrap();
+        });
+
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let result = runtime.block_on(rpc_broadcast(&url, "eth_sendRawTransaction", json!(["0x02"]), "0xmine".to_string()));
+        node.join().unwrap();
+
+        result
+    }
+
+    #[test]
+    fn lost_broadcast_reply_is_not_a_failed_send() {
+        let unanswered = Receipt::Unanswered("0xmine".to_string());
+        assert_eq!(answer("").unwrap(), unanswered);
+        assert_eq!(answer("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap(), unanswered);
+        assert_eq!(answer("HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\n{\"jsonrpc\"").unwrap(), unanswered);
+
+        let accepted = answer("HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"result\":\"0xab\"}");
+        assert_eq!(accepted.unwrap(), Receipt::Accepted("0xab".to_string()));
+    }
+
+    #[test]
+    fn refused_broadcast_still_fails() {
+        let refused = answer("HTTP/1.1 200 OK\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"too low\"}}");
+        assert_eq!(refused.unwrap_err().to_string(), "too low");
+        assert!(answer("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").is_err());
+    }
 }

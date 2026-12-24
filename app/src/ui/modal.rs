@@ -4,7 +4,7 @@ use super::onboarding::{self, Onboarding, Outcome};
 use super::send::{self, SendFlow};
 use super::{App, Screen, kit, receive};
 use crate::money;
-use crate::net::FeeOption;
+use crate::net::{FeeOption, Receipt};
 use crate::registry::Asset;
 use crate::theme::{self, HOVER, LINE_STRONG, MUTED, PANEL, TEXT, Weight};
 use crate::vault::{self, WalletKind};
@@ -376,7 +376,8 @@ pub fn quote_arrived(app: &mut App, id: u64, result: Result<Vec<FeeOption>, Stri
     }
 }
 
-pub fn send_finished(app: &mut App, ctx: &Context, id: u64, result: Result<String, String>) {
+pub fn send_finished(app: &mut App, ctx: &Context, id: u64, result: Result<Receipt, String>) {
+    let accepted = matches!(result, Ok(Receipt::Accepted(_)));
     let network = match app.modal.as_mut() {
         Some(Modal::Send(flow)) if flow.send_id == Some(id) => {
             let network = result.is_ok().then(|| flow.asset.net());
@@ -387,7 +388,10 @@ pub fn send_finished(app: &mut App, ctx: &Context, id: u64, result: Result<Strin
     };
 
     if let Some(network) = network {
-        app.toast(ctx, "Transaction sent");
+        if accepted {
+            app.toast(ctx, "Transaction sent");
+        }
+
         app.sync_network(network);
     }
 }

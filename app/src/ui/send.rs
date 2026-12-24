@@ -2,15 +2,15 @@ use egui::{Align2, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::{App, kit};
 use crate::money;
-use crate::net::FeeOption;
+use crate::net::{FeeOption, Receipt};
 use crate::registry::{self, Asset};
-use crate::theme::{self, DOWN, LINE, LINE_STRONG, MUTED, RAISED, TEXT, UP, Weight};
+use crate::theme::{self, DOWN, LINE, LINE_STRONG, MUTED, RAISED, TEXT, UP, WARN, Weight};
 
 pub enum Step {
     Form,
     Review,
     Sending,
-    Done(Result<String, String>),
+    Done(Result<Receipt, String>),
 }
 
 pub struct SendFlow {
@@ -62,7 +62,7 @@ impl SendFlow {
         self.fees = Some(result);
     }
 
-    pub fn finished(&mut self, result: Result<String, String>) {
+    pub fn finished(&mut self, result: Result<Receipt, String>) {
         self.step = Step::Done(result);
     }
 
@@ -427,19 +427,28 @@ fn done(app: &mut App, ui: &mut Ui, flow: &mut SendFlow) -> bool {
         _ => return false,
     };
 
-    if let Err(err) = result {
-        status(app, ui, "alert", DOWN, "Transaction failed", &err);
-        if kit::Btn::new("Try again", kit::Kind::Secondary).width(ui.available_width()).show(ui, &mut app.icons).clicked() {
-            flow.step = Step::Form;
-            flow.quoted.clear();
+    let hash = match result {
+        Ok(Receipt::Accepted(hash)) => {
+            let body = format!("Your {} is on its way. It can take a few minutes to confirm.", flow.asset.symbol);
+            status(app, ui, "check", UP, "Sent", &body);
+            hash
         }
+        Ok(Receipt::Unanswered(hash)) => {
+            let body = format!("The network didn't confirm it got this, so your {} may already be on its way. Check the transaction before you send again.", flow.asset.symbol);
+            status(app, ui, "alert", WARN, "Not confirmed yet", &body);
+            hash
+        }
+        Err(err) => {
+            status(app, ui, "alert", DOWN, "Transaction failed", &err);
+            if kit::Btn::new("Try again", kit::Kind::Secondary).width(ui.available_width()).show(ui, &mut app.icons).clicked() {
+                flow.step = Step::Form;
+                flow.quoted.clear();
+            }
 
-        return false;
-    }
+            return false;
+        }
+    };
 
-    let hash = result.unwrap_or_default();
-    let body = format!("Your {} is on its way. It can take a few minutes to confirm.", flow.asset.symbol);
-    status(app, ui, "check", UP, "Sent", &body);
     let view = kit::Btn::new("View transaction", kit::Kind::Secondary).icon("external-link");
     let (view, done) = kit::pair(ui, &mut app.icons, view, kit::Btn::new("Done", kit::Kind::Primary));
     if view {

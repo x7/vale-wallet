@@ -7,7 +7,7 @@ use vale_core::SeedSpec;
 use tokio::sync::{Mutex, mpsc};
 
 use crate::net::prices::{self, Market, Range};
-use crate::net::{self, ChainState, FeeOption, FeeParam, SendRequest};
+use crate::net::{self, ChainState, FeeOption, FeeParam, Receipt, SendRequest};
 use crate::registry::Network;
 
 pub enum Job {
@@ -23,7 +23,7 @@ pub enum Event {
     Prices(Result<HashMap<String, Market>, String>),
     Chart { gecko: &'static str, range: Range, result: Result<Vec<(f64, f64)>, String> },
     Quote { id: u64, result: Result<Vec<FeeOption>, String> },
-    Sent { id: u64, result: Result<String, String> },
+    Sent { id: u64, result: Result<Receipt, String> },
 }
 
 pub struct Worker {

@@ -2,7 +2,7 @@ use anyhow::{Context, Result, anyhow};
 use vale_core::{EvmTx, SeedSpec};
 use serde_json::{Value, json};
 
-use super::{Activity, ChainState, FeeOption, FeeParam, SendRequest, check_amount, core_err, get, hex_u128, iso_time, primary_address, rpc, rpc_batch, str_u128};
+use super::{Activity, ChainState, FeeOption, FeeParam, Receipt, SendRequest, check_amount, core_err, get, hex_u128, iso_time, primary_address, rpc, rpc_batch, rpc_broadcast, str_u128};
 use crate::registry::{self, Asset, Network};
 
 const BALANCE_OF: &str = "0x70a08231";
@@ -213,7 +213,7 @@ pub async fn quote(req: &SendRequest) -> Result<Vec<FeeOption>> {
     Ok(options)
 }
 
-pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
+pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<Receipt> {
     let (gas_limit, max_fee, priority, gas_price, l1_fee) = match fee {
         FeeParam::Evm { gas_limit, max_fee, priority, gas_price, l1_fee } => (*gas_limit, *max_fee, *priority, *gas_price, *l1_fee),
         _ => return Err(anyhow!("Wrong fee type")),
@@ -241,9 +241,8 @@ pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
     };
 
     let signed = vale_core::evm_sign(&req.seed, network.id, &tx).map_err(core_err)?;
-    let hash = rpc(url, "eth_sendRawTransaction", json!([signed.raw])).await?;
 
-    Ok(hash.as_str().map(str::to_string).unwrap_or(signed.hash))
+    rpc_broadcast(url, "eth_sendRawTransaction", json!([signed.raw]), signed.hash).await
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use vale_core::{SeedSpec, SolTransfer};
 use serde_json::{Value, json};
 
-use super::{Activity, ChainState, FeeOption, FeeParam, SendRequest, check_amount, core_err, first_ok, now, primary_address, rpc, rpc_batch, str_u128};
+use super::{Activity, ChainState, FeeOption, FeeParam, Receipt, SendRequest, check_amount, core_err, first_ok, now, primary_address, rpc, rpc_batch, rpc_broadcast, str_u128};
 use crate::registry::{self, Network};
 
 const TOKEN_PROGRAM: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -173,7 +173,7 @@ pub async fn quote(req: &SendRequest) -> Result<Vec<FeeOption>> {
     Ok(vec![FeeOption { label: "Normal", fee, max, param: FeeParam::Flat { fee, limit: 0 } }])
 }
 
-pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
+pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<Receipt> {
     let fee = match fee {
         FeeParam::Flat { fee, .. } => *fee,
         _ => BASE_FEE,
@@ -196,9 +196,8 @@ pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<String> {
     };
 
     let signed = vale_core::sol_sign(&req.seed, &transfer).map_err(core_err)?;
-    let sig = rpc(url, "sendTransaction", json!([signed.raw, {"encoding": "base64", "preflightCommitment": "confirmed"}])).await?;
 
-    Ok(sig.as_str().map(str::to_string).unwrap_or(signed.hash))
+    rpc_broadcast(url, "sendTransaction", json!([signed.raw, {"encoding": "base64", "preflightCommitment": "confirmed"}]), signed.hash).await
 }
 
 #[cfg(test)]
