@@ -93,12 +93,12 @@ pub enum Action {
     Open(Modal),
 }
 
-fn header(app: &mut App, ui: &mut Ui, title: &str) -> bool {
+fn header(app: &mut App, ui: &mut Ui, title: &str, closable: bool) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
         kit::label(ui, title, 18.0, Weight::Semibold, TEXT);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            close = kit::icon_button(ui, &mut app.icons, "x", "Close").clicked();
+            close = closable && kit::icon_button(ui, &mut app.icons, "x", "Close").clicked();
         });
     });
 
@@ -119,7 +119,7 @@ pub fn host(app: &mut App, ctx: &Context) {
     let frame = Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE_STRONG)).corner_radius(kit::radius(14)).inner_margin(24.0);
     let resp = egui::Modal::new(Id::new("modal")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
         ui.set_width(width);
-        if !title.is_empty() && header(app, ui, &title) {
+        if !title.is_empty() && header(app, ui, &title, !sticky) {
             return Action::Close;
         }
 

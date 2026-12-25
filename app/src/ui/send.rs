@@ -468,3 +468,53 @@ pub fn show(app: &mut App, ui: &mut Ui, flow: &mut SendFlow) -> bool {
 
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::{Context, Event, Id, Modifiers, PointerButton, RawInput};
+
+    use super::super::modal::{self, Modal};
+    use super::*;
+
+    fn frame(app: &mut App, ctx: &Context, events: Vec<Event>) {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1360.0, 880.0));
+        let input = RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let _ = ctx.run(input, |ctx| modal::host(app, ctx));
+    }
+
+    fn click_x(app: &mut App, ctx: &Context) {
+        for _ in 0..4 {
+            frame(app, ctx, Vec::new());
+        }
+
+        let window = ctx.memory(|m| m.area_rect(Id::new("modal"))).expect("window is open");
+        assert!(window.width() < 600.0);
+        let pos = window.right_top() + vec2(-42.0, 42.0);
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(app, ctx, vec![Event::PointerMoved(pos)]);
+        frame(app, ctx, vec![button(true)]);
+        frame(app, ctx, vec![button(false)]);
+    }
+
+    #[test]
+    fn window_stays_open_until_the_send_has_a_result() {
+        let ctx = Context::default();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let mut flow = SendFlow::new(registry::asset("eth"));
+        flow.step = Step::Sending;
+        flow.send_id = Some(7);
+        app.modal = Some(Modal::Send(Box::new(flow)));
+
+        click_x(&mut app, &ctx);
+        assert!(app.modal.is_some());
+
+        modal::send_finished(&mut app, &ctx, 7, Err("nonce too low".to_string()));
+        match &app.modal {
+            Some(Modal::Send(flow)) => assert!(matches!(&flow.step, Step::Done(Err(err)) if err == "nonce too low")),
+            _ => panic!("the result was lost"),
+        }
+
+        click_x(&mut app, &ctx);
+        assert!(app.modal.is_none());
+    }
+}
