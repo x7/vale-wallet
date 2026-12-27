@@ -118,7 +118,19 @@ fn trc20_parameter(req: &SendRequest, amount: u128) -> Result<String> {
     vale_core::tron_trc20_parameter(&req.to, &amount.to_string()).map_err(core_err)
 }
 
-async fn token_fee(req: &SendRequest, base: &str, bandwidth: u128, energy: u128) -> Result<u128> {
+fn token_cost(used: u128, energy: u128, price: u128, bandwidth: u128) -> (u128, u128) {
+    let net = match bandwidth >= 350 {
+        true => 0,
+        false => 350_000,
+    };
+
+    // The network caps staked energy by the fee limit too, so the limit covers all of it, not just what gets burned
+    let limit = ((used * price + net) * 2 + 10 * SUN).min(200 * SUN);
+
+    (used.saturating_sub(energy) * price + net, limit)
+}
+
+async fn token_fee(req: &SendRequest, base: &str, bandwidth: u128, energy: u128) -> Result<(u128, u128)> {
     let body = json!({
         "owner_address": req.from,
         "contract_address": req.asset.contract,
@@ -128,13 +140,8 @@ async fn token_fee(req: &SendRequest, base: &str, bandwidth: u128, energy: u128)
     });
     let reply = post(&format!("{base}/wallet/triggerconstantcontract"), &body).await?;
     let used = reply["energy_used"].as_u64().unwrap_or(65_000) as u128;
-    let burn = used.saturating_sub(energy) * energy_price(base).await;
-    let net = match bandwidth >= 350 {
-        true => 0,
-        false => 350_000,
-    };
 
-    Ok(burn + net)
+    Ok(token_cost(used, energy, energy_price(base).await, bandwidth))
 }
 
 async fn native_fee(req: &SendRequest, base: &str, bandwidth: u128) -> u128 {
@@ -155,12 +162,11 @@ async fn native_fee(req: &SendRequest, base: &str, bandwidth: u128) -> u128 {
 pub async fn quote(req: &SendRequest) -> Result<Vec<FeeOption>> {
     let base = req.asset.net().endpoints[0];
     let (bandwidth, energy) = resources(base, &req.from).await;
-    let fee = match req.asset.is_token() {
+    let (fee, limit) = match req.asset.is_token() {
         true => token_fee(req, base, bandwidth, energy).await?,
-        false => native_fee(req, base, bandwidth).await,
+        false => (native_fee(req, base, bandwidth).await, 0),
     };
 
-    let limit = (fee * 2 + 10 * SUN).min(200 * SUN);
     let max = check_amount(req, fee)?;
 
     Ok(vec![FeeOption { label: "Normal", fee, max, param: FeeParam::Flat { fee, limit } }])
@@ -228,4 +234,21 @@ pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<Receipt> {
     }
 
     Ok(Receipt::Accepted(txid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fee_limit_covers_staked_energy() {
+        let (used, price) = (130_285, 100);
+        for energy in [0, 65_000, 120_000, 131_000, 5_000_000] {
+            let (fee, limit) = token_cost(used, energy, price, 600);
+            assert_eq!(fee, used.saturating_sub(energy) * price);
+            assert!(limit / price >= used, "{energy} staked energy leaves a limit of {limit}");
+        }
+
+        assert_eq!(token_cost(used, 131_000, price, 0).0, 350_000);
+    }
 }
