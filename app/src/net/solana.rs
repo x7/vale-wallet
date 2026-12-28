@@ -8,6 +8,7 @@ use super::{Activity, ChainState, FeeOption, FeeParam, Receipt, SendRequest, che
 use crate::registry::{self, Network};
 
 const TOKEN_PROGRAM: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const TOKEN_2022_PROGRAM: &str = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 const BASE_FEE: u128 = 5_000;
 const ATA_RENT: u128 = 2_039_280;
 const MIN_RENT: u128 = 890_880;
@@ -161,7 +162,37 @@ fn check_rent(req: &SendRequest, fee: u128) -> Result<()> {
     Ok(())
 }
 
+fn check_wallet(account: &Value, token: bool) -> Result<()> {
+    let owner = account["owner"].as_str().unwrap_or_default();
+    let kind = account["data"]["parsed"]["type"].as_str().unwrap_or_default();
+    if account["executable"].as_bool() == Some(true) {
+        bail!("That's a program's address, not a wallet. Anything sent there would be lost");
+    }
+
+    if ![TOKEN_PROGRAM, TOKEN_2022_PROGRAM].contains(&owner) || (token && kind == "multisig") {
+        return Ok(());
+    }
+
+    match kind {
+        "mint" => bail!("That's the address of a token, not a wallet. Anything sent there would be lost"),
+        _ => bail!("That's a token account, not a wallet. Use the wallet address of the person you're paying"),
+    }
+}
+
+async fn check_recipient(req: &SendRequest) -> Result<()> {
+    let params = json!([req.to, {"encoding": "jsonParsed"}]);
+    let info = first_ok(req.asset.net().endpoints, |url| {
+        let params = params.clone();
+        async move { rpc(&url, "getAccountInfo", params).await }
+    })
+    .await
+    .context("Couldn't check the recipient's address")?;
+
+    check_wallet(&info["value"], req.asset.is_token())
+}
+
 pub async fn quote(req: &SendRequest) -> Result<Vec<FeeOption>> {
+    check_recipient(req).await?;
     let mut fee = BASE_FEE;
     if needs_account(req).await {
         fee += ATA_RENT;
@@ -179,6 +210,7 @@ pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<Receipt> {
         _ => BASE_FEE,
     };
 
+    check_recipient(req).await?;
     check_rent(req, fee)?;
     let amount = match req.send_all {
         true => check_amount(req, BASE_FEE)?,
@@ -219,5 +251,30 @@ mod tests {
 
         let limited = read_balances(network, vec![native(), Err(anyhow!("Too many requests"))]);
         assert_eq!(format!("{:#}", limited.unwrap_err()), "Couldn't read the token balances: Too many requests");
+    }
+
+    #[test]
+    fn only_wallets_can_be_paid() {
+        let account = |owner: &str, kind: &str| json!({"executable": false, "owner": owner, "data": {"parsed": {"type": kind}}});
+        let refused = |account: Value| {
+            let err = check_wallet(&account, true).unwrap_err().to_string();
+            assert_eq!(check_wallet(&account, false).unwrap_err().to_string(), err);
+
+            err
+        };
+
+        for token in [true, false] {
+            assert!(check_wallet(&Value::Null, token).is_ok());
+            assert!(check_wallet(&json!({"executable": false, "owner": "11111111111111111111111111111111", "data": ["", "base64"]}), token).is_ok());
+            assert_eq!(check_wallet(&account(TOKEN_PROGRAM, "multisig"), token).is_ok(), token);
+        }
+
+        for program in [TOKEN_PROGRAM, TOKEN_2022_PROGRAM] {
+            assert!(refused(account(program, "account")).contains("token account"));
+            assert!(refused(account(program, "mint")).contains("address of a token"));
+            assert!(refused(json!({"executable": false, "owner": program, "data": ["AAAA", "base64"]})).contains("token account"));
+        }
+
+        assert!(refused(json!({"executable": true, "owner": "BPFLoaderUpgradeab1e11111111111111111111111", "data": ["", "base64"]})).contains("program"));
     }
 }
