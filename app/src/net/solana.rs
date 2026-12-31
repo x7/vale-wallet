@@ -4,7 +4,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use vale_core::{SeedSpec, SolTransfer};
 use serde_json::{Value, json};
 
-use super::{Activity, ChainState, FeeOption, FeeParam, Receipt, SendRequest, check_amount, core_err, first_ok, now, primary_address, rpc, rpc_batch, rpc_broadcast, str_u128};
+use super::{Activity, ChainState, FeeOption, FeeParam, Receipt, SendRequest, check_amount, core_err, first_ok, now, primary_address, rpc, rpc_batch, rpc_broadcast_any, str_u128};
 use crate::registry::{self, Network};
 
 const TOKEN_PROGRAM: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -133,20 +133,26 @@ async fn history(url: &str, address: &str) -> Result<Vec<Activity>> {
     Ok(out)
 }
 
-async fn needs_account(req: &SendRequest) -> bool {
-    let mint = match req.asset.contract {
-        Some(mint) => mint,
-        None => return false,
+async fn account_info(req: &SendRequest, address: &str, encoding: &str) -> Result<Value> {
+    let params = json!([address, {"encoding": encoding}]);
+    let info = first_ok(req.asset.net().endpoints, |url| {
+        let params = params.clone();
+        async move { rpc(&url, "getAccountInfo", params).await }
+    })
+    .await?;
+
+    Ok(info["value"].clone())
+}
+
+async fn needs_account(req: &SendRequest) -> Result<bool> {
+    let Some(mint) = req.asset.contract else {
+        return Ok(false);
     };
 
-    let ata = match vale_core::sol_token_account(&req.to, mint) {
-        Ok(ata) => ata,
-        Err(_) => return false,
-    };
+    let ata = vale_core::sol_token_account(&req.to, mint).map_err(core_err)?;
+    let account = account_info(req, &ata, "base64").await.context("Couldn't check the recipient's token account")?;
 
-    let info = rpc(req.asset.net().endpoints[0], "getAccountInfo", json!([ata, {"encoding": "base64"}])).await;
-
-    info.map(|v| v["value"].is_null()).unwrap_or(false)
+    Ok(account.is_null())
 }
 
 fn check_rent(req: &SendRequest, fee: u128) -> Result<()> {
@@ -180,21 +186,25 @@ fn check_wallet(account: &Value, token: bool) -> Result<()> {
 }
 
 async fn check_recipient(req: &SendRequest) -> Result<()> {
-    let params = json!([req.to, {"encoding": "jsonParsed"}]);
-    let info = first_ok(req.asset.net().endpoints, |url| {
-        let params = params.clone();
-        async move { rpc(&url, "getAccountInfo", params).await }
+    let account = account_info(req, &req.to, "jsonParsed").await.context("Couldn't check the recipient's address")?;
+
+    check_wallet(&account, req.asset.is_token())
+}
+
+async fn latest_blockhash(urls: &[&'static str]) -> Result<(String, String)> {
+    first_ok(urls, |url| async move {
+        let latest = rpc(&url, "getLatestBlockhash", json!([{"commitment": "finalized"}])).await?;
+        let hash = latest["value"]["blockhash"].as_str().context("No blockhash in the reply")?.to_string();
+
+        Ok((hash, url))
     })
     .await
-    .context("Couldn't check the recipient's address")?;
-
-    check_wallet(&info["value"], req.asset.is_token())
 }
 
 pub async fn quote(req: &SendRequest) -> Result<Vec<FeeOption>> {
     check_recipient(req).await?;
     let mut fee = BASE_FEE;
-    if needs_account(req).await {
+    if needs_account(req).await? {
         fee += ATA_RENT;
     }
 
@@ -217,10 +227,12 @@ pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<Receipt> {
         false => req.amount,
     };
 
-    let url = req.asset.net().endpoints[0];
-    let latest = rpc(url, "getLatestBlockhash", json!([{"commitment": "finalized"}])).await?;
+    let mut urls = req.asset.net().endpoints.to_vec();
+    let (blockhash, answered) = latest_blockhash(&urls).await?;
+    urls.sort_by_key(|url| *url != answered);
+
     let transfer = SolTransfer {
-        blockhash: latest["value"]["blockhash"].as_str().unwrap_or_default().to_string(),
+        blockhash,
         to: req.to.clone(),
         amount: amount as u64,
         mint: req.asset.contract.unwrap_or_default().to_string(),
@@ -229,7 +241,7 @@ pub async fn send(req: &SendRequest, fee: &FeeParam) -> Result<Receipt> {
 
     let signed = vale_core::sol_sign(&req.seed, &transfer).map_err(core_err)?;
 
-    rpc_broadcast(url, "sendTransaction", json!([signed.raw, {"encoding": "base64", "preflightCommitment": "confirmed"}]), signed.hash).await
+    rpc_broadcast_any(&urls, "sendTransaction", json!([signed.raw, {"encoding": "base64", "preflightCommitment": "confirmed"}]), signed.hash).await
 }
 
 #[cfg(test)]

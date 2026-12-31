@@ -163,6 +163,24 @@ pub async fn rpc_broadcast(url: &str, method: &str, params: Value, hash: String)
     Ok(Receipt::Accepted(reply.as_str().map(str::to_string).unwrap_or(hash)))
 }
 
+// Only safe when a node drops a repeat of the same signed transaction, as Solana does.
+pub async fn rpc_broadcast_any(urls: &[&str], method: &str, params: Value, hash: String) -> Result<Receipt> {
+    let mut unanswered = false;
+    let mut failure = None;
+    for url in urls {
+        match rpc_broadcast(url, method, params.clone(), hash.clone()).await {
+            Ok(Receipt::Accepted(hash)) => return Ok(Receipt::Accepted(hash)),
+            Ok(Receipt::Unanswered(_)) => unanswered = true,
+            Err(err) => failure = failure.or(Some(err)),
+        }
+    }
+
+    match failure {
+        Some(err) if !unanswered => Err(err),
+        _ => Ok(Receipt::Unanswered(hash)),
+    }
+}
+
 pub async fn rpc_batch(url: &str, calls: &[(&str, Value)]) -> Result<Vec<Result<Value>>> {
     if calls.is_empty() {
         return Ok(Vec::new());
@@ -285,10 +303,10 @@ mod tests {
 
     use super::*;
 
-    fn answer(reply: &'static str) -> Result<Receipt> {
+    fn node(reply: &'static str) -> (String, std::thread::JoinHandle<()>) {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
-        let node = std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             let (mut conn, _) = server.accept().unwrap();
             let mut seen = Vec::new();
             let mut buf = [0u8; 1024];
@@ -301,11 +319,25 @@ mod tests {
             conn.write_all(reply.as_bytes()).unwrap();
         });
 
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let result = runtime.block_on(rpc_broadcast(&url, "eth_sendRawTransaction", json!(["0x02"]), "0xmine".to_string()));
-        node.join().unwrap();
+        (url, thread)
+    }
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    fn answer(reply: &'static str) -> Result<Receipt> {
+        let (url, thread) = node(reply);
+        let result = block_on(rpc_broadcast(&url, "eth_sendRawTransaction", json!(["0x02"]), "0xmine".to_string()));
+        thread.join().unwrap();
 
         result
+    }
+
+    fn answers(first: &'static str, second: &'static str) -> Result<Receipt> {
+        let urls = [node(first).0, node(second).0];
+
+        block_on(rpc_broadcast_any(&[&urls[0], &urls[1]], "sendTransaction", json!(["AQ=="]), "mine".to_string()))
     }
 
     #[test]
@@ -324,5 +356,21 @@ mod tests {
         let refused = answer("HTTP/1.1 200 OK\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"too low\"}}");
         assert_eq!(refused.unwrap_err().to_string(), "too low");
         assert!(answer("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").is_err());
+    }
+
+    #[test]
+    fn broadcast_moves_on_to_the_next_server() {
+        const DOWN: &str = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        const TAKEN: &str = "HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"result\":\"mine\"}";
+        const REFUSED: &str = "HTTP/1.1 200 OK\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"too low\"}}";
+        let accepted = Receipt::Accepted("mine".to_string());
+        let unanswered = Receipt::Unanswered("mine".to_string());
+
+        assert_eq!(answers(DOWN, TAKEN).unwrap(), accepted);
+        assert_eq!(answers("", TAKEN).unwrap(), accepted);
+        assert_eq!(answers("", REFUSED).unwrap(), unanswered);
+        assert_eq!(answers(REFUSED, "").unwrap(), unanswered);
+        assert_eq!(answers(REFUSED, DOWN).unwrap_err().to_string(), "too low");
+        assert!(answers(DOWN, DOWN).is_err());
     }
 }
