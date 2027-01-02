@@ -96,7 +96,10 @@ impl SendFlow {
     }
 
     fn key(&self) -> String {
-        format!("{}|{}|{}|{}", self.to.trim(), self.amount.trim(), self.fiat, self.send_all)
+        match self.send_all {
+            true => format!("{}|max", self.to.trim()),
+            false => format!("{}|{}|{}", self.to.trim(), self.amount.trim(), self.fiat),
+        }
     }
 }
 
@@ -224,8 +227,6 @@ fn sync_max(app: &App, flow: &mut SendFlow) {
         true => format!("{:.2}", app.prices.value(flow.asset, max)),
         false => money::units_string(max, flow.asset.decimals),
     };
-
-    flow.quoted = flow.key();
 }
 
 fn problem(app: &App, flow: &SendFlow, units: Option<u128>) -> Option<String> {
@@ -475,6 +476,7 @@ mod tests {
 
     use super::super::modal::{self, Modal};
     use super::*;
+    use crate::net::FeeParam;
 
     fn frame(app: &mut App, ctx: &Context, events: Vec<Event>) {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1360.0, 880.0));
@@ -494,6 +496,33 @@ mod tests {
         frame(app, ctx, vec![Event::PointerMoved(pos)]);
         frame(app, ctx, vec![button(true)]);
         frame(app, ctx, vec![button(false)]);
+    }
+
+    #[test]
+    fn max_asks_for_its_own_fee() {
+        let app = App::new(&eframe::CreationContext::_new_kittest(Context::default()));
+        let asset = registry::asset("usdt-tron");
+        let opt = FeeOption { label: "Normal", fee: 1, max: 500_000_000, param: FeeParam::Flat { fee: 1, limit: 1 } };
+
+        let mut flow = SendFlow::new(asset);
+        flow.to = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t".to_string();
+        flow.amount = "5".to_string();
+        flow.tier = 0;
+        flow.fees = Some(Ok(vec![opt]));
+        flow.quoted = flow.key();
+
+        flow.send_all = true;
+        sync_max(&app, &mut flow);
+        assert_ne!(flow.quoted, flow.key(), "kept the fee for the typed amount");
+
+        flow.quoted = flow.key();
+        sync_max(&app, &mut flow);
+        assert_eq!(flow.amount, "500");
+        assert_eq!(flow.quoted, flow.key(), "filling in the amount isn't a change");
+
+        flow.to = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8".to_string();
+        sync_max(&app, &mut flow);
+        assert_ne!(flow.quoted, flow.key(), "kept the fee for the old address");
     }
 
     #[test]
